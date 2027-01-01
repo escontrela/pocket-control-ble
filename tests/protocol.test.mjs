@@ -1,0 +1,25 @@
+import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
+import {fromHex,hex,crc8,queryFrame,QueryCollector,Reassembler,equal,userList,deviceInfo} from '../dist/js/codec.js';
+import {Preset} from '../dist/js/preset.js';
+import {DemoTransport} from '../dist/js/transport.js';
+const frames=n=>JSON.parse(fs.readFileSync(new URL(n,import.meta.url))).map(fromHex);
+const actual=frames('./actual-readback.json'),first=frames('./first-write.json');
+function capture(f){const q=new QueryCollector('PRESET_DETAILS',11);f.forEach(x=>q.offer(x));return new Preset(q.finish())}
+test('CRC8 known vector',()=>assert.equal(crc8(new TextEncoder().encode('123456789')),0xa2));
+test('exact device info query',()=>assert.equal(hex(queryFrame('DEVICE_INFO')),'fe 2f 08 00 00 00 00 00 01 b1 04 00 03 00 03 00'));
+test('exact preset 11 query',()=>assert.equal(hex(queryFrame('PRESET_DETAILS',11)),'fe 19 0a 00 00 00 00 00 01 a0 06 00 03 03 02 00 0b 00'));
+test('unknown query, missing ID and bad index rejected',()=>{assert.throws(()=>queryFrame('WRITE'));assert.throws(()=>queryFrame('PRESET_DETAILS'));assert.throws(()=>queryFrame('CURRENT_PRESET',1));assert.throws(()=>queryFrame('PRESET_DETAILS',-1))});
+test('fresh physical response duplicates accepted; MIDI persisted',()=>{const p=capture(actual);assert.equal(p.id,11);assert.equal(p.name,'UserDefault');for(const [i,s] of p.switches().entries()){assert.equal(s.mode,3);assert.deepEqual(s.counts,[1,1]);assert.equal(s.interval,2);for(let g=0;g<2;g++){const c=s.groups[g][0];assert.equal(c.channel,1);assert.equal(c.number,80+i);assert.equal(c.value,g?0:127);assert.equal(c.status,176);assert.deepEqual([...c.raw.slice(4)],[0,0,0,7])}}});
+test('first write captured and actual configuration match except known count and CC records',()=>{const a=capture(first),b=capture(actual);assert.deepEqual(a.switches().map(s=>s.counts),[[0,0],[0,0],[0,0],[0,0]]);assert.ok(a.tonegrid().same(b));assert.equal(a.diff(b),44)});
+test('bad CRC rejected',()=>{const corrupt=actual[1].slice();corrupt[9]^=1;const q=new QueryCollector('PRESET_DETAILS',11);q.offer(actual[0]);assert.throws(()=>q.offer(corrupt),/CRC/)});
+test('missing ACK not verified',()=>{const q=new QueryCollector('PRESET_DETAILS',11);actual.slice(1).forEach(x=>q.offer(x));assert.throws(()=>q.finish(),/ACK/)});
+test('wrong preset fails',()=>{const q=new QueryCollector('PRESET_DETAILS',12);actual.forEach(x=>q.offer(x));assert.throws(()=>q.finish())});
+test('conflicting fresh responses rejected',()=>{const q=new QueryCollector('PRESET_DETAILS',11);actual.slice(0,15).forEach(x=>q.offer(x));const data=first.filter(x=>x.length>8).slice(0,14);assert.throws(()=>data.forEach(x=>q.offer(x)),/incompatibles/)});
+test('truncated frame sequence not verified',()=>{const q=new QueryCollector('PRESET_DETAILS',11);actual.slice(0,14).forEach(x=>q.offer(x));assert.throws(()=>q.finish())});
+test('reversed fragment sequence assembled',()=>{const r=new Reassembler();let result;actual.slice(1,15).reverse().forEach(x=>{result=r.offer(x)||result});assert.equal(result.data.length,1600)});
+test('backup roundtrip lossless, invalid metadata rejected',()=>{const p=capture(actual);assert.ok(Preset.fromBackup(p.toBackup()).same(p));assert.throws(()=>Preset.fromBackup({...p.toBackup(),id:12}));assert.throws(()=>new Preset(new Uint8Array(100)))});
+test('edit is pure, other blocks preserve bytes',()=>{const p=capture(actual);const s=p.switches()[1];s.groups[0][0].number=99;const e=p.edit(1,s);assert.equal(p.switches()[1].groups[0][0].number,81);assert.equal(e.switches()[1].groups[0][0].number,99);assert.equal(p.diff(e),1);assert.ok(equal(p.bytes.slice(1082),e.bytes.slice(1082)))});
+test('edit numeric validation, duplicate slot',()=>{const p=capture(actual),s=p.switches()[0];s.groups[0][0].channel=17;assert.throws(()=>p.edit(0,s));const v=p.switches()[0];v.groups[0].push(v.groups[0][0]);assert.throws(()=>p.edit(0,v))});
+test('template leaves opaque regions intact',()=>{const p=Preset.empty(),e=p.tonegrid();assert.ok(equal(p.bytes.slice(0,34),e.bytes.slice(0,34)));assert.ok(equal(p.bytes.slice(1082),e.bytes.slice(1082)));assert.equal(e.switches()[3].groups[1][0].number,83)});
+test('user preset slots mapped 10–25 and identity lengths checked',()=>{assert.equal(userList(new Uint8Array(384)).at(-1).id,25);assert.throws(()=>userList(new Uint8Array(382)));assert.throws(()=>deviceInfo(new Uint8Array(63)))});
+test('demo only: connect read edit save read disconnect',async()=>{const t=new DemoTransport();await t.connect();assert.equal((await t.identity()).name,'Simulador QCT-4');assert.equal((await t.list()).length,16);assert.equal(await t.current(),11);const p=await t.read(12),q=p.tonegrid();assert.ok((await t.save(q)).same(q));assert.ok((await t.read(12)).same(q));t.disconnect();assert.equal(t.connected,false)});
