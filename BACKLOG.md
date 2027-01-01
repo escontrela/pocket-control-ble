@@ -12,3 +12,6 @@ Proyecto QCT4 Studio Web en el workspace Pocket-control-ble. Tareas POC-2 a POC-
 
 ## Avance v0.2 · 01/01/2027
 POC-3 validada por David en Chrome Mac. POC-4/5/6 implementadas en cloud: flujo edición, guardado seguro, consulta fábrica, monitor y asociaciones locales; tests de protocolo y fallos con fixtures. La emisión real del perfil Momentary CC se validó previamente con Python/ToneGrid; escritura desde Chrome, otras modalidades, consulta fábrica y eventos de combinación aún pendientes de observación física (sin bloquear publicación).
+
+8. **POC-9 · Compatibilidad física** — validaciones restantes del hardware (no bloqueantes).
+9. **POC-10 · Captura MIDI y desconexiones** — filtro de eventos válidos, desarmado al cambiar/perder entrada y resultado de escritura desconocido con journal pendiente.

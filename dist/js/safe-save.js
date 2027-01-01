@@ -69,6 +69,13 @@ export class SaveJournal {
  // Called only if preflight confirms no send attempt occurred, or user cancels.
  cancel(deviceKey){const r=this.get(deviceKey);if(r?.status==='pending')this.put(deviceKey,{...r,status:'cancelled'})}
 }
+// Losing BLE is not evidence that an in-flight write did not happen.
+export function disconnectNotice(journal,deviceKey){
+ try{
+  if(deviceKey&&journal.get(deviceKey)?.status==='pending')return {text:'Conexión BLE perdida. Resultado de escritura desconocido: reconecta el mismo pedal y verifica por lectura; no repitas el envío.',error:true};
+ }catch{return {text:'Conexión BLE perdida. No se pudo comprobar el respaldo local; reconecta y verifica antes de guardar.',error:true}}
+ return {text:'Se perdió la conexión. Los datos leídos permanecen en esta sesión.',error:false};
+}
 export class SafeSave {
  constructor(transport,journal){this.transport=transport;this.journal=journal}
  async preflight(original,draft){
