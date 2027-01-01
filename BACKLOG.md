@@ -9,3 +9,6 @@ Proyecto QCT4 Studio Web en el workspace Pocket-control-ble. Tareas POC-2 a POC-
 6. **POC-7 · Publicación y QA** — Sites público sin backend ni telemetría, comprobación HTTPS, privacidad y compatibilidad Chrome; documentación, pruebas y checklist físico. iOS: edición offline; BLE depende del navegador.
 
 7. **POC-8 · GitHub y pipeline** — fuente de desarrollo y pruebas automatizadas; cambios mediante ramas y PR.
+
+## Avance v0.2 · 01/01/2027
+POC-3 validada por David en Chrome Mac. POC-4/5/6 implementadas en cloud: flujo edición, guardado seguro, consulta fábrica, monitor y asociaciones locales; tests de protocolo y fallos con fixtures. La emisión real del perfil Momentary CC se validó previamente con Python/ToneGrid; escritura desde Chrome, otras modalidades, consulta fábrica y eventos de combinación aún pendientes de observación física (sin bloquear publicación).
