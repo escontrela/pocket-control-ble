@@ -1,10 +1,11 @@
-import {queryFrame,QueryCollector,deviceInfo,userList} from './codec.js';
+import {queryFrame,QueryCollector,deviceInfo,userList,factoryList,presetWriteFrames} from './codec.js';
 import {Preset} from './preset.js';
 export const SERVICE='0000ae01-0000-1000-8000-00805f9b34fb',CHAR='0000af40-0000-1000-8000-00805f9b34fb';
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 export class BleTransport {
  #device;#characteristic;#busy=false;#onDisconnect;
  constructor(onDisconnect=()=>{}){this.#onDisconnect=onDisconnect}
+ get deviceKey(){return this.#device?.id??null}
  get connected(){return Boolean(this.#device?.gatt?.connected&&this.#characteristic)}
  async connect(){
   if(!globalThis.isSecureContext||!navigator.bluetooth)throw Error('Web Bluetooth no disponible. Abre este sitio en Chrome compatible mediante HTTPS.');
@@ -37,8 +38,22 @@ export class BleTransport {
  }
  async identity(){return deviceInfo(await this.query('DEVICE_INFO'))}
  async list(){return userList(await this.query('USER_PRESETS'))}
+ async factory(){return factoryList(await this.query('FACTORY_PRESETS'))}
  async current(){const b=await this.query('CURRENT_PRESET');if(b.length!==1)throw Error('Preset activo no válido');return b[0]}
  async read(id){return new Preset(await this.query('PRESET_DETAILS',id))}
+ async writePreset(preset){
+  if(!(preset instanceof Preset))throw Error('Snapshot inválido');
+  if(this.#busy||!this.connected)throw Error('Canal BLE ocupado o desconectado');
+  const frames=presetWriteFrames(preset.bytes),c=this.#characteristic;this.#busy=true;
+  const receive=()=>{}; // ACK is transport evidence, never persistence.
+  try{
+   c.addEventListener('characteristicvaluechanged',receive);
+   await c.startNotifications();await sleep(800);
+   for(const frame of frames){if(!this.connected)throw Error('Conexión perdida durante el envío');await c.writeValueWithoutResponse(frame);await sleep(100)}
+   await sleep(4000);
+   if(!this.connected)throw Error('El pedal se desconectó después del envío');
+  }finally{c.removeEventListener('characteristicvaluechanged',receive);try{await c.stopNotifications()}catch{}this.#busy=false}
+ }
 }
 // Explicit simulation: never accesses Bluetooth.
 export class DemoTransport {
@@ -48,6 +63,7 @@ export class DemoTransport {
  async identity(){return {name:'Simulador QCT-4',hardware:'V02',firmware:'V1.0.9'}}
  async list(){return [...this.store.values()].map(p=>({id:p.id,name:p.name}))}
  async current(){return 11}
- async read(id){const p=this.store.get(id);if(!p)throw Error('Preset inexistente');return new Preset(p.bytes)}
+ async factory(){return Array.from({length:10},(_,i)=>({id:i,name:'Factory '+(i+1)}))}
+ async read(id){const p=this.store.get(id)??(id>=0&&id<10?Preset.empty(id,'Factory '+(id+1)):null);if(!p)throw Error('Preset inexistente');return new Preset(p.bytes)}
  async save(p){this.store.set(p.id,new Preset(p.bytes));return this.read(p.id)}
 }
