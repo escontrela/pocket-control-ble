@@ -1,6 +1,7 @@
 import {BleTransport,DemoTransport} from './transport.js';
 import {Preset,MIDI_TYPES} from './preset.js';
-import {SafeSave,SaveJournal,validateSave,supportedIdentity} from './safe-save.js';
+import {SafeSave,SaveJournal,validateSave,supportedIdentity,disconnectNotice} from './safe-save.js';
+import {describeMidi,MidiCapture} from './midi-monitor.js';
 const $=id=>document.getElementById(id);
 let transport=null,source='none',list=[],active=null,original=null,draft=null,selected=0,busy=false,midiAccess=null,midiInput=null,bank='user',identity=null,deviceKey=null;
 let storage;try{storage=localStorage}catch{storage={getItem(){throw Error('Almacenamiento local no disponible')},setItem(){throw Error('Almacenamiento local no disponible')}}}const journal=new SaveJournal(storage);
@@ -49,7 +50,12 @@ function renderList(){
 function canDiscard(){return !changed()||confirm('Hay cambios locales sin guardar. ¿Descartarlos?')}
 async function run(fn){if(busy)return;busy=true;sync();try{await fn()}catch(e){msg(e.message||String(e),true)}finally{busy=false;renderControls();sync()}}
 async function connect(demo){if(!canDiscard())return;await run(async()=>{
- transport=demo?new DemoTransport():new BleTransport(()=>{source='offline';transport=null;status('','Desconectado','Edición local conservada');msg('Se perdió la conexión. Los datos leídos permanecen en esta sesión; no se ha escrito nada.');sync()});
+ const connection=demo?new DemoTransport():new BleTransport(()=>{
+  if(transport!==connection)return;
+  deviceKey=connection.deviceKey??deviceKey;
+  source='offline';transport=null;status('','Desconectado','Edición local conservada');
+  const notice=disconnectNotice(journal,deviceKey);msg(notice.text,notice.error);sync()
+ });transport=connection;
  try{msg(demo?'Abriendo simulador…':'Selecciona Pocket Control BLE en el diálogo de Chrome.');await transport.connect();source=demo?'demo':'ble';
  identity=await transport.identity();deviceKey=demo?null:transport.deviceKey;status(demo?'demo':'live',demo?'SIMULACIÓN':'Conectado',identity.name+' · '+identity.hardware+' / '+identity.firmware);bank='user';await readLibrary();if(!demo){try{if(journal.get(deviceKey)?.status==='pending')await verifyLast()}catch(e){msg('Conectado, pero falta verificar el envío anterior: '+e.message,true)}}
  }catch(e){transport?.disconnect();transport=null;source='offline';status('','Desconectado');throw e}
@@ -115,16 +121,41 @@ $('save').onclick=()=>run(async()=>{
 });
 $('import').onclick=()=>$('import-file').click();
 $('import-file').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f||!canDiscard())return;await run(async()=>{if(f.size>100000)throw Error('Backup demasiado grande');const p=Preset.fromBackup(JSON.parse(await f.text()));transport?.disconnect();transport=null;source='offline';bank=p.id<10?'factory':'user';deviceKey=null;identity=null;list=[{id:p.id,name:p.name}];active=null;original=p;draft=new Preset(p.bytes);selected=0;status('','Offline','Backup local · sin conexión');msg('Backup cargado localmente.')})};
-function detachMidi(){if(midiInput)midiInput.onmidimessage=null;midiInput=null;$('capture-event').disabled=true;}
-function updatePorts(){const sel=$('midi-ports'),prior=sel.value;sel.replaceChildren(el('option',{value:'',text:'Seleccionar entrada'}));for(const p of midiAccess.inputs.values())if(p.state==='connected')sel.append(el('option',{value:p.id,text:p.name||'Entrada MIDI'}));if([...sel.options].some(o=>o.value===prior))sel.value=prior;else detachMidi();sel.disabled=false}
+const capture=new MidiCapture();
+function syncCapture(){
+ $('capture-event').disabled=!midiInput;
+ $('capture-event').textContent=capture.armed?'Esperando próximo MIDI válido…':'Capturar siguiente MIDI';
+ $('map-event').value=capture.event;updateMapButton();
+}
+function detachMidi(){if(midiInput)midiInput.onmidimessage=null;midiInput=null;capture.select(null);syncCapture()}
+function updatePorts(){
+ const sel=$('midi-ports'),prior=sel.value;sel.replaceChildren(el('option',{value:'',text:'Seleccionar entrada'}));
+ for(const p of midiAccess.inputs.values())if(p.state==='connected')sel.append(el('option',{value:p.id,text:p.name||'Entrada MIDI'}));
+ const current=midiAccess.inputs.get(prior);
+ if(current&&current===midiInput&&current.state==='connected')sel.value=prior;
+ else{detachMidi();sel.value=''}
+ sel.disabled=false;
+}
 $('midi-enable').onclick=async()=>{if(!navigator.requestMIDIAccess){msg('Web MIDI no está disponible en este navegador.',true);return}try{midiAccess=await navigator.requestMIDIAccess({sysex:false});midiAccess.onstatechange=updatePorts;updatePorts();msg('Acceso MIDI concedido. Selecciona una entrada.')}catch(e){msg('No se pudo acceder a MIDI: '+e.message,true)}};
-$('midi-ports').onchange=()=>{detachMidi();midiInput=midiAccess?.inputs.get($('midi-ports').value);if(!midiInput)return;$('capture-event').disabled=false;midiInput.onmidimessage=e=>{const b=e.data,host=$('midi-log'),type=b[0]&240,channel=(b[0]&15)+1;const first=host.querySelector('.muted');if(first)first.remove();if(captureArmed){captureArmed=false;capturedEvent=Array.from(b).map(x=>x.toString(16).padStart(2,'0')).join(' ').toUpperCase();$('map-event').value=capturedEvent;$('capture-event').textContent='Capturar siguiente MIDI';updateMapButton()}host.append(el('div',{text:new Date().toLocaleTimeString()+' · '+(MIDI_TYPES[type]||'MIDI')+' · Ch '+channel+' · '+Array.from(b).map(x=>x.toString(16).padStart(2,'0')).join(' ').toUpperCase()+(type===176?'   CC '+b[1]+' = '+b[2]:'')}));while(host.children.length>120)host.firstElementChild.remove();host.scrollTop=host.scrollHeight}};
+$('midi-ports').onchange=()=>{
+ detachMidi();const port=midiAccess?.inputs.get($('midi-ports').value);
+ if(!port||port.state!=='connected')return;
+ midiInput=port;capture.select(port);syncCapture();
+ port.onmidimessage=e=>{
+  if(midiInput!==port||port.state!=='connected')return;
+  const event=describeMidi(e.data),host=$('midi-log'),first=host.querySelector('.muted');
+  if(first)first.remove();
+  if(capture.offer(port,event))syncCapture();
+  host.append(el('div',{text:new Date().toLocaleTimeString()+' · '+event.label+' · '+event.hex}));
+  while(host.children.length>120)host.firstElementChild.remove();host.scrollTop=host.scrollHeight;
+ }
+};
 $('clear-log').onclick=()=>$('midi-log').replaceChildren(el('span',{class:'muted',text:'Esperando eventos MIDI reales…'}));
-let captureArmed=false,capturedEvent='',maps=[];
+let maps=[];
 try{const stored=JSON.parse(localStorage.getItem('qct4-tonegrid-mapping-v1')||'[]');if(Array.isArray(stored))maps=stored.filter(x=>Number.isInteger(x.bank)&&typeof x.tone==='string'&&typeof x.event==='string').slice(0,100)}catch{}
-const updateMapButton=()=>{$('map-add').disabled=!capturedEvent||!$('map-tone').value.trim()};
-$('capture-event').onclick=()=>{captureArmed=!captureArmed;$('capture-event').textContent=captureArmed?'Esperando próximo MIDI…':'Capturar siguiente MIDI';if(captureArmed)msg('Pulsa el control físico o combinación que deseas observar.')};
-$('map-tone').oninput=updateMapButton;$('map-add').onclick=()=>{const bank=$('map-bank').valueAsNumber,tone=$('map-tone').value.trim();if(!Number.isInteger(bank)||bank<0||bank>25||!tone||!capturedEvent)return;const entry={bank,tone,event:capturedEvent};if(maps.some(x=>x.event===entry.event&&x.bank!==bank)){msg('Ese mensaje ya está asociado a otro banco. Usa un evento distinto.',true);return}maps=maps.filter(x=>x.bank!==bank);maps.push(entry);persistMaps();capturedEvent='';$('map-event').value='';$('map-tone').value='';updateMapButton();renderMaps()};
+const updateMapButton=()=>{$('map-add').disabled=!capture.event||!$('map-tone').value.trim()};
+$('capture-event').onclick=()=>{capture.toggle();syncCapture();if(capture.armed)msg('Pulsa el control físico o combinación que deseas observar. Solo CC, PC y notas válidos; el reloj MIDI no se captura.')};
+$('map-tone').oninput=updateMapButton;$('map-add').onclick=()=>{const bank=$('map-bank').valueAsNumber,tone=$('map-tone').value.trim();if(!Number.isInteger(bank)||bank<0||bank>25||!tone||!capture.event)return;const entry={bank,tone,event:capture.event};if(maps.some(x=>x.event===entry.event&&x.bank!==bank)){msg('Ese mensaje ya está asociado a otro banco. Usa un evento distinto.',true);return}maps=maps.filter(x=>x.bank!==bank);maps.push(entry);persistMaps();capture.clear();$('map-tone').value='';syncCapture();renderMaps()};
 function persistMaps(){try{localStorage.setItem('qct4-tonegrid-mapping-v1',JSON.stringify(maps))}catch{msg('El navegador no permitió guardar asociaciones; exporta tu sesión.',true)}}
 function renderMaps(){const host=$('map-list');host.replaceChildren();if(!maps.length){host.append(el('p',{class:'small muted',text:'Sin asociaciones. No se presupone que los números de banco coincidan.'}));return}for(const m of [...maps].sort((a,b)=>a.bank-b.bank)){host.append(el('div',{class:'map-row'},[el('b',{text:'Banco '+m.bank}),el('span',{text:m.tone}),el('code',{text:m.event}),el('button',{text:'Eliminar',onclick:()=>{maps=maps.filter(x=>x.bank!==m.bank);persistMaps();renderMaps()}})]))}}
 $('map-export').onclick=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify({format:'qct4-tonegrid-mapping-v1',maps},null,2)],{type:'application/json'})),a=el('a',{href:url,download:'qct4-tonegrid-mappings.json'});a.click();setTimeout(()=>URL.revokeObjectURL(url),2000)};renderMaps();

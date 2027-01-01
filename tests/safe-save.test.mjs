@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
 import {Preset} from '../dist/js/preset.js';
 import {presetWriteFrames,fromHex,crc8,QueryCollector,factoryList} from '../dist/js/codec.js';
-import {SafeSave,SaveJournal,validateSave,compareReadback,supportedIdentity,outgoingPreset} from '../dist/js/safe-save.js';
+import {SafeSave,SaveJournal,validateSave,compareReadback,supportedIdentity,outgoingPreset,disconnectNotice} from '../dist/js/safe-save.js';
 function actual(n){const q=new QueryCollector('PRESET_DETAILS',11);JSON.parse(fs.readFileSync(new URL(n,import.meta.url))).map(fromHex).forEach(f=>q.offer(f));return new Preset(q.finish())}
 const initial=actual('./first-write.json'),persisted=actual('./actual-readback.json'),target=initial.tonegrid();
 class Storage{state=new Map();getItem(k){return this.state.get(k)??null}setItem(k,v){this.state.set(k,v)}}
@@ -36,3 +36,6 @@ test('copy editable settings retains target identity, name, and opaque tail',()=
 test('reorder swaps whole records, including auxiliary bytes, without changing counts',()=>{const s=target.switches()[0];s.groups[0].push({slot:2,channel:1,status:176,number:84,value:127});const p=target.edit(0,s),before=p.switches()[0].groups[0];const r=p.reorder(0,0,1,-1),after=r.switches()[0].groups[0];assert.deepEqual(r.switches()[0].counts,p.switches()[0].counts);assert.deepEqual([...after[0].raw],[...before[1].raw]);assert.deepEqual([...after[1].raw],[...before[0].raw]);assert.equal(after[0].slot,0);assert.equal(after[1].slot,1)});
 
 test('removing a command compacts remaining active records while preserving their auxiliary bytes',()=>{let p=target;const s=p.switches()[0];s.groups[0].push({slot:2,channel:1,status:176,number:84,value:127});p=p.edit(0,s);const before=p.switches()[0];assert.deepEqual(before.groups[0].map(c=>c.slot),[0,1]);before.groups[0].shift();const after=p.edit(0,before).switches()[0];assert.equal(after.counts[0],1);assert.equal(after.groups[0][0].slot,0);assert.equal(after.groups[0][0].number,84)});
+
+test('disconnect notice never asserts no write when journal is pending',async()=>{const {t,j,s}=setup();assert.equal(disconnectNotice(j,t.deviceKey).error,false);t.fault=true;const r=await s.save(initial,target,opts);assert.equal(r.status,'pending');const n=disconnectNotice(j,t.deviceKey);assert.equal(n.error,true);assert.match(n.text,/desconocido/);assert.match(n.text,/verifica por lectura/);assert.equal(t.sent,1);t.fault=false;await s.verifyPending();assert.equal(disconnectNotice(j,t.deviceKey).error,false);assert.equal(t.sent,1)});
+test('journal access error communicated conservatively',()=>{const n=disconnectNotice(new SaveJournal({getItem(){throw Error('blocked')}}),'device');assert.equal(n.error,true);assert.match(n.text,/verifica antes de guardar/)});

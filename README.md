@@ -1,4 +1,4 @@
-# Pocket Control BLE · QCT4 Studio Web — v0.2
+# Pocket Control BLE · QCT4 Studio Web — v0.2.1
 
 [Editor público](https://pocket-control-studio.dampechidna33.chatgpt.site) · [Documentación técnica](https://qct4-studio.dampechidna33.chatgpt.site)
 
@@ -15,3 +15,7 @@ Imagen de referencia del producto: Sonicake, https://www.sonicake.com/products/p
 - Guardado físico con snapshot fresco, backup en almacenamiento local y descarga, confirmación y nuevo preflight tras confirmación. Solo un envío, CRC y lectura posterior; un journal bloquea envíos si falta verificar.
 - Monitor MIDI y asociaciones de bancos locales basadas en un evento real capturado; no se presupone que los bancos emitan MIDI.
 - Los campos EXP, SysEx sin especificación y cambio de preset activo por software quedan preservados/excluidos.
+
+## Correcciones v0.2.1 (POC-10)
+- El monitor distingue mensajes de sistema de mensajes de canal; MIDI Learn ignora reloj, Active Sensing, mensajes de modo de canal (CC120–127) y datos inválidos. Cambiar o perder la entrada desarma y limpia la captura sin alterar asociaciones ya guardadas.
+- Una desconexión con escritura pendiente indica resultado desconocido y requiere relectura; sin reenvíos ni cambios de protocolo.
