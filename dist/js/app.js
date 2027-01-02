@@ -2,6 +2,7 @@ import {BleTransport,DemoTransport} from './transport.js';
 import {Preset,MIDI_TYPES} from './preset.js';
 import {SafeSave,SaveJournal,validateSave,supportedIdentity,disconnectNotice} from './safe-save.js';
 import {describeMidi,MidiCapture} from './midi-monitor.js';
+import {ToneGridMappings,exportMappings} from './tonegrid-mappings.js';
 const $=id=>document.getElementById(id);
 let transport=null,source='none',list=[],active=null,original=null,draft=null,selected=0,busy=false,midiAccess=null,midiInput=null,bank='user',identity=null,deviceKey=null;
 let storage;try{storage=localStorage}catch{storage={getItem(){throw Error('Almacenamiento local no disponible')},setItem(){throw Error('Almacenamiento local no disponible')}}}const journal=new SaveJournal(storage);
@@ -125,7 +126,7 @@ const capture=new MidiCapture();
 function syncCapture(){
  $('capture-event').disabled=!midiInput;
  $('capture-event').textContent=capture.armed?'Esperando próximo MIDI válido…':'Capturar siguiente MIDI';
- $('map-event').value=capture.event;updateMapButton();
+ $('map-event').value=capture.event||mappedEvent()||'';updateMapButton();
 }
 function detachMidi(){if(midiInput)midiInput.onmidimessage=null;midiInput=null;capture.select(null);syncCapture()}
 function updatePorts(){
@@ -151,13 +152,59 @@ $('midi-ports').onchange=()=>{
  }
 };
 $('clear-log').onclick=()=>$('midi-log').replaceChildren(el('span',{class:'muted',text:'Esperando eventos MIDI reales…'}));
-let maps=[];
-try{const stored=JSON.parse(localStorage.getItem('qct4-tonegrid-mapping-v1')||'[]');if(Array.isArray(stored))maps=stored.filter(x=>Number.isInteger(x.bank)&&typeof x.tone==='string'&&typeof x.event==='string').slice(0,100)}catch{}
-const updateMapButton=()=>{$('map-add').disabled=!capture.event||!$('map-tone').value.trim()};
-$('capture-event').onclick=()=>{capture.toggle();syncCapture();if(capture.armed)msg('Pulsa el control físico o combinación que deseas observar. Solo CC, PC y notas válidos; el reloj MIDI no se captura.')};
-$('map-tone').oninput=updateMapButton;$('map-add').onclick=()=>{const bank=$('map-bank').valueAsNumber,tone=$('map-tone').value.trim();if(!Number.isInteger(bank)||bank<0||bank>25||!tone||!capture.event)return;const entry={bank,tone,event:capture.event};if(maps.some(x=>x.event===entry.event&&x.bank!==bank)){msg('Ese mensaje ya está asociado a otro banco. Usa un evento distinto.',true);return}maps=maps.filter(x=>x.bank!==bank);maps.push(entry);persistMaps();capture.clear();$('map-tone').value='';syncCapture();renderMaps()};
-function persistMaps(){try{localStorage.setItem('qct4-tonegrid-mapping-v1',JSON.stringify(maps))}catch{msg('El navegador no permitió guardar asociaciones; exporta tu sesión.',true)}}
-function renderMaps(){const host=$('map-list');host.replaceChildren();if(!maps.length){host.append(el('p',{class:'small muted',text:'Sin asociaciones. No se presupone que los números de banco coincidan.'}));return}for(const m of [...maps].sort((a,b)=>a.bank-b.bank)){host.append(el('div',{class:'map-row'},[el('b',{text:'Banco '+m.bank}),el('span',{text:m.tone}),el('code',{text:m.event}),el('button',{text:'Eliminar',onclick:()=>{maps=maps.filter(x=>x.bank!==m.bank);persistMaps();renderMaps()}})]))}}
-$('map-export').onclick=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify({format:'qct4-tonegrid-mapping-v1',maps},null,2)],{type:'application/json'})),a=el('a',{href:url,download:'qct4-tonegrid-mappings.json'});a.click();setTimeout(()=>URL.revokeObjectURL(url),2000)};renderMaps();
+const mappingStore=new ToneGridMappings(storage);
+let maps=[],mappingError=false,editingBank=null;
+function mapMessage(text,error=false){$('map-message').textContent=text;$('map-message').classList.toggle('error',error)}
+try{maps=mappingStore.read()}catch(e){mappingError=true;mapMessage('No se pudo leer el almacenamiento de asociaciones. No se modificará: '+e.message,true)}
+function mappedEvent(){return maps.find(x=>x.bank===$('map-bank').valueAsNumber)?.event??null}
+function updateMapButton(){
+ const id=$('map-bank').valueAsNumber;
+ $('map-add').disabled=mappingError||!Number.isInteger(id)||id<0||id>25||!$('map-tone').value.trim()||capture.armed;
+ $('map-import').disabled=mappingError;
+ $('map-export').disabled=mappingError;
+}
+function clearMapEditor(){editingBank=null;capture.clear();$('map-tone').value='';$('map-effects').value='';syncCapture()}
+$('capture-event').onclick=()=>{capture.toggle();syncCapture();if(capture.armed)mapMessage('Pulsa el control físico o combinación que deseas observar. Solo CC, PC y notas válidos; el reloj MIDI no se captura.')};
+$('map-tone').oninput=updateMapButton;
+$('map-bank').oninput=()=>{
+ if($('map-bank').valueAsNumber!==editingBank)editingBank=null;capture.clear();syncCapture()
+};
+$('map-add').onclick=()=>{
+ if($('map-add').disabled)return;
+ try{
+  const bank=$('map-bank').valueAsNumber,tone=$('map-tone').value.trim(),effects=$('map-effects').value.trim(),prior=maps.find(m=>m.bank===bank);
+  if(prior&&editingBank!==bank&&!confirm('El ID '+bank+' ya está asociado a '+prior.tone+'. ¿Actualizar esa asociación local?'))return;
+  // Renaming a saved correspondence must not discard an existing captured event.
+  maps=mappingStore.save({bank,tone,effects,event:capture.event||prior?.event||null});
+  clearMapEditor();renderMaps();mapMessage('Asociación local guardada. No se ha modificado el pedal.')
+ }catch(e){mapMessage(e.message,true)}
+};
+function renderMaps(){
+ const host=$('map-list');host.replaceChildren();
+ if(!maps.length){host.append(el('p',{class:'small muted',text:'Sin asociaciones. No se presupone que los números de banco coincidan.'}));return}
+ for(const m of maps){
+  const actions=el('div',{class:'map-actions'},[
+   el('button',{text:'Editar',onclick:()=>{editingBank=m.bank;$('map-bank').value=String(m.bank);$('map-tone').value=m.tone;$('map-effects').value=m.effects;capture.clear();syncCapture();mapMessage('Editando ID interno '+m.bank+'. Puedes conservar o capturar su evento.')}}),
+   el('button',{text:'Eliminar',onclick:()=>{try{maps=mappingStore.remove(m.bank);if(editingBank===m.bank)clearMapEditor();renderMaps()}catch(e){mapMessage(e.message,true)}}})
+  ]);
+  host.append(el('div',{class:'map-row'},[el('b',{text:'ID '+m.bank}),el('span',{text:m.tone}),el('span',{class:'map-effects',text:m.effects}),el(m.event?'code':'span',{class:m.event?'':'map-draft',text:m.event||'Evento MIDI no verificado'}),actions]));
+ }
+}
+$('map-export').onclick=()=>{try{const url=URL.createObjectURL(new Blob([JSON.stringify(exportMappings(mappingStore.read()),null,2)],{type:'application/json'})),a=el('a',{href:url,download:'qct4-tonegrid-mappings.json'});a.click();setTimeout(()=>URL.revokeObjectURL(url),2000)}catch(e){mapMessage(e.message,true)}};
+$('map-import').onclick=()=>$('map-file').click();
+$('map-file').onchange=async e=>{
+ const f=e.target.files[0];e.target.value='';if(!f)return;
+ try{
+  if(f.size>100000)throw Error('Archivo de asociaciones demasiado grande');
+  const file=JSON.parse(await f.text()),plan=mappingStore.preview(file);
+  const conflicts=plan.conflicts.map(c=>'ID '+c.entry.bank+' / '+c.entry.tone+' → '+c.reason+' (conservado ID '+c.existing.bank+' / '+c.existing.tone+')');
+  const summary=plan.added.length+' nuevas · '+plan.identical.length+' idénticas · '+plan.conflicts.length+' conflictos.';
+  const preview=summary+(conflicts.length?'\n'+conflicts.join('\n'):'');
+  if(!plan.added.length){mapMessage(preview+' No se ha cambiado nada.',plan.conflicts.length>0);return}
+  if(!confirm(preview+'\nImportar solo las nuevas asociaciones; las existentes se conservan. ¿Continuar?'))return;
+  maps=mappingStore.import(file,plan);clearMapEditor();renderMaps();mapMessage(preview+' Importación completada.');
+ }catch(e){mapMessage(e.message,true)}
+};
+renderMaps();updateMapButton();
 $('support').textContent=navigator.bluetooth?'Web Bluetooth disponible · El navegador solicitará permiso.':'Este navegador no ofrece Web Bluetooth. Simulación y edición offline disponibles.';
 renderControls();sync();

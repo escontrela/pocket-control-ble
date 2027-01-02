@@ -1,4 +1,4 @@
-# Pocket Control BLE · QCT4 Studio Web — v0.2.1
+# Pocket Control BLE · QCT4 Studio Web — v0.3.0
 
 [Editor público](https://pocket-control-studio.dampechidna33.chatgpt.site) · [Documentación técnica](https://qct4-studio.dampechidna33.chatgpt.site)
 
@@ -19,3 +19,7 @@ Imagen de referencia del producto: Sonicake, https://www.sonicake.com/products/p
 ## Correcciones v0.2.1 (POC-10)
 - El monitor distingue mensajes de sistema de mensajes de canal; MIDI Learn ignora reloj, Active Sensing, mensajes de modo de canal (CC120–127) y datos inválidos. Cambiar o perder la entrada desarma y limpia la captura sin alterar asociaciones ya guardadas.
 - Una desconexión con escritura pendiente indica resultado desconocido y requiere relectura; sin reenvíos ni cambios de protocolo.
+
+## v0.3.0 (POC-11)
+- Planificar correspondencias por ID interno QCT-4, sonido y cadena de efectos opcional sin conectar el pedal. Evento MIDI no verificado hasta capturarlo; no equivale a sincronización con ToneGrid.
+- Importar y exportar asociaciones entre navegadores; formato v2 acepta exportaciones v1, validación completa antes de guardar y conflictos conservan las asociaciones existentes. Sin cambios en BLE, MIDI de salida ni presets físicos.
